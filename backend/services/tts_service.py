@@ -1,68 +1,73 @@
-import os
 import base64
-import tempfile
+import io
 from typing import Optional
-from openai import OpenAI
+import edge_tts
+
+
+VOICE_MAP = {
+    "alloy": "en-US-AriaNeural",
+    "echo": "en-US-GuyNeural",
+    "fable": "en-GB-SoniaNeural",
+    "onyx": "en-US-AndrewNeural",
+    "nova": "en-US-JennyNeural",
+    "shimmer": "en-US-MichelleNeural",
+    "default": "en-US-AriaNeural",
+}
 
 
 class TTSService:
-    """Text-to-Speech service for generating audio from text"""
-    
-    def __init__(self):
-        self.client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-        self.model = os.getenv("TTS_MODEL", "tts-1")
-        self.voice = os.getenv("TTS_VOICE", "alloy")
-    
+    """Text-to-Speech service using edge-tts (free, no API key required)"""
+
+    def _resolve_voice(self, voice: str) -> str:
+        if voice in VOICE_MAP:
+            return VOICE_MAP[voice]
+        if voice.endswith("Neural"):
+            return voice
+        return VOICE_MAP["default"]
+
+    def _speed_to_rate(self, speed: float) -> str:
+        """Convert speed float (0.5-2.0) to edge-tts rate string like '+25%'"""
+        pct = int((speed - 1.0) * 100)
+        return f"{pct:+d}%"
+
+    def _pitch_to_hz(self, pitch: float) -> str:
+        """Convert pitch float (0.5-2.0) to edge-tts pitch string like '+10Hz'"""
+        hz = int((pitch - 1.0) * 50)
+        return f"{hz:+d}Hz"
+
     async def generate_speech(
         self,
         text: str,
         voice: str = "alloy",
         language: str = "en",
         speed: float = 1.0,
-        pitch: float = 1.0
+        pitch: float = 1.0,
     ) -> dict:
-        """
-        Generate speech audio from text
-        """
-        # OpenAI TTS API parameters
-        valid_voices = ["alloy", "echo", "fable", "onyx", "nova", "shimmer"]
-        if voice not in valid_voices:
-            voice = self.voice
-        
+        """Generate speech audio from text using edge-tts"""
+        resolved_voice = self._resolve_voice(voice)
+        rate = self._speed_to_rate(speed)
+        pitch_str = self._pitch_to_hz(pitch)
+
         try:
-            # Generate speech
-            response = self.client.audio.speech.create(
-                model=self.model,
-                voice=voice,
-                input=text,
-                speed=speed
+            communicate = edge_tts.Communicate(
+                text, voice=resolved_voice, rate=rate, pitch=pitch_str
             )
-            
-            # Save to temporary file
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp_file:
-                tmp_file.write(response.content)
-                tmp_file_path = tmp_file.name
-            
-            # Read and encode as base64
-            with open(tmp_file_path, "rb") as f:
-                audio_data = f.read()
-                audio_base64 = base64.b64encode(audio_data).decode("utf-8")
-            
-            # Calculate duration (rough estimate: ~150 words per minute)
+
+            audio_bytes = b""
+            async for chunk in communicate.stream():
+                if chunk["type"] == "audio":
+                    audio_bytes += chunk["data"]
+
+            audio_base64 = base64.b64encode(audio_bytes).decode("utf-8")
+
             word_count = len(text.split())
             estimated_duration = (word_count / 150) * 60 / speed
-            
-            # Clean up
-            import os
-            if os.path.exists(tmp_file_path):
-                os.unlink(tmp_file_path)
-            
+
             return {
                 "audio_base64": audio_base64,
                 "duration": estimated_duration,
-                "format": "mp3"
+                "format": "mp3",
             }
-            
+
         except Exception as e:
             raise Exception(f"Error generating speech: {str(e)}")
-

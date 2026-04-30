@@ -5,10 +5,11 @@ import uvicorn
 from dotenv import load_dotenv
 import os
 
-from routers import stt, recipe, tts, steps
-
-# Load environment variables
+# Load environment variables before importing routers,
+# since services read env vars at module level.
 load_dotenv()
+
+from routers import stt, recipe, tts, steps
 
 # Initialize FastAPI app
 app = FastAPI(
